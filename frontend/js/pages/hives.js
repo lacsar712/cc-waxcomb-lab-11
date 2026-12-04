@@ -4,9 +4,16 @@
   const title = "蜂群册";
   async function refresh() {
     const rows = await WX.get(api);
-    WX.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "status", "note"]);
+    WX.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "hive_no", "registration_badge", "can_open_harvest", "can_refract", "status", "note"]);
     const sum = await WX.get(api + "/summary");
     document.getElementById("summary-box").textContent = JSON.stringify(sum, null, 2);
+    const box = document.getElementById("badge-box");
+    if (box) {
+      const drafts = (rows.items || []).filter((r) => !r.registered);
+      box.innerHTML = drafts.length
+        ? drafts.map((r) => `<p class="muted">${r.hive_no} · <span class="chip warn">${r.registration_badge}</span> · 开班${r.can_open_harvest ? "可" : "禁"} · 折射${r.can_refract ? "可" : "禁（" + (r.refract_block_code || "") + "）"}</p>`).join("")
+        : '<span class="chip ok">全部已建档</span>';
+    }
   }
   function bind() {
     WX.wireChrome();
@@ -22,7 +29,7 @@
         e.target.reset();
         await refresh();
       } catch (ex) {
-        WX.flash(ex, true);
+        WX.flash((ex && ex.code === "REGISTERED_NO_ROLLBACK" ? "建档蜂群禁回刷草稿；" : "") + ex, true);
       }
     };
     document.getElementById("btn-cross").onclick = async () => {

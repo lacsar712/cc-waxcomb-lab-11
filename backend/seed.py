@@ -19,8 +19,8 @@ def seed_data() -> None:
         ]
         for no, yard, frames, st, note in hives:
             conn.execute(
-                "INSERT INTO hive_registry(hive_no, yard, frames, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-                (no, yard, frames, st, note, "seed", ts, ts),
+                "INSERT INTO hive_registry(hive_no, yard, frames, status, note, actor, created_at, updated_at, registered_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (no, yard, frames, st, note, "seed", ts, ts, ts if st in ("正式", "休蜂") else None),
             )
         shifts = [
             ("SH-梅林01", "HV-梅林01", 42.0, "已收工"),
@@ -50,12 +50,12 @@ def seed_data() -> None:
             ("EX-02", "SH-江岸04", 0.0, 24.0, "待摇", "间隔未满样例", "seed", ts, ts),
         )
         conn.execute(
-            "INSERT INTO moisture_refract(refract_no, shift_no, brix, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-            ("MR-01", "SH-梅林01", 18.2, "已测", "seed", "seed", ts, ts),
+            "INSERT INTO moisture_refract(refract_no, shift_no, hive_no, brix, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("MR-01", "SH-梅林01", "HV-梅林01", 18.2, "已测", "seed", "seed", ts, ts),
         )
         conn.execute(
-            "INSERT INTO moisture_refract(refract_no, shift_no, brix, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-            ("MR-02", "SH-江岸04", 0.0, "未测", "seed", "seed", ts, ts),
+            "INSERT INTO moisture_refract(refract_no, shift_no, hive_no, brix, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("MR-02", "SH-江岸04", "HV-江岸04", 0.0, "未测", "seed", "seed", ts, ts),
         )
         conn.execute(
             "INSERT INTO adulteration_screen(screen_no, shift_no, flag, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",

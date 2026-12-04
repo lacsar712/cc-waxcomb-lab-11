@@ -3,6 +3,7 @@
 from __future__ import annotations
 from typing import Any
 from db import connect
+from services import hive_svc, moisture_svc
 from services.wax_rules import readiness_from_snapshot
 
 
@@ -40,11 +41,11 @@ def snapshot(shift_no: str) -> dict[str, Any]:
             ).fetchone()
     snap = {
         "shift_no": shift_no,
-        "hive": dict(hive) if hive else None,
+        "hive": hive_svc.decorate(dict(hive)) if hive else None,
         "shift": dict(shift) if shift else None,
         "comb": dict(comb) if comb else None,
         "extract": dict(extract) if extract else None,
-        "moisture": dict(moisture) if moisture else None,
+        "moisture": moisture_svc.hydrate(dict(moisture)) if moisture else None,
         "adulteration": dict(adul) if adul else None,
         "fill": dict(fill) if fill else None,
         "label": dict(label) if label else None,
@@ -54,10 +55,15 @@ def snapshot(shift_no: str) -> dict[str, Any]:
 
 
 def triage() -> dict[str, Any]:
-    hints: list[dict[str, str]] = []
+    hints: list[dict[str, Any]] = []
     with connect() as conn:
         for row in conn.execute("SELECT * FROM hive_registry WHERE status='草稿'").fetchall():
-            hints.append({"kind": "蜂群草稿", "ref": row["hive_no"], "text": "草稿蜂群禁开采蜜班次、禁开水分折射"})
+            hints.append({
+                "kind": "蜂群草稿",
+                "ref": row["hive_no"],
+                "code": "DRAFT_HIVE_NO_REFRACT",
+                "text": "草稿蜂群禁开采蜜班次、禁开水分折射",
+            })
         for row in conn.execute("SELECT * FROM hive_registry WHERE status='休蜂'").fetchall():
             hints.append({"kind": "休蜂", "ref": row["hive_no"], "text": "休蜂期禁抽巢脾、禁开班次"})
         for row in conn.execute("SELECT * FROM harvest_shift WHERE status='采蜜中'").fetchall():
@@ -65,7 +71,8 @@ def triage() -> dict[str, Any]:
         for row in conn.execute("SELECT * FROM comb_sample WHERE status='未抽'").fetchall():
             hints.append({"kind": "未抽", "ref": row["shift_no"], "text": "巢脾未抽禁摇蜜落桶"})
         for row in conn.execute("SELECT * FROM moisture_refract WHERE status='未测'").fetchall():
-            hints.append({"kind": "水分未测", "ref": row["shift_no"], "text": "水分未测禁掺假筛查"})
+            if moisture_svc.hydrate(dict(row)).get("detail_allowed"):
+                hints.append({"kind": "水分未测", "ref": row["shift_no"], "text": "水分未测禁掺假筛查"})
         for row in conn.execute("SELECT * FROM adulteration_screen WHERE status IN ('未清','可疑')").fetchall():
             hints.append({"kind": "掺假未清", "ref": row["shift_no"], "text": "掺假未清禁立灌装批"})
         for row in conn.execute("SELECT * FROM adulteration_screen WHERE status='退蜜'").fetchall():
@@ -76,6 +83,15 @@ def triage() -> dict[str, Any]:
             hints.append({"kind": "草稿标签", "ref": row["label_no"], "text": "草稿标签不得冒充已封存"})
         for row in conn.execute("SELECT * FROM label_seal WHERE status='已封存'").fetchall():
             hints.append({"kind": "已封存", "ref": row["label_no"], "text": "已封存禁回改草稿标签"})
+    # 草稿折射行：只读归档，拦阻码统一从水分簿读，不另起判据。
+    for row in moisture_svc.list_items(500):
+        if row.get("block_code") == "DRAFT_HIVE_NO_REFRACT":
+            hints.append({
+                "kind": "草稿折射",
+                "ref": row["shift_no"],
+                "code": "DRAFT_HIVE_NO_REFRACT",
+                "text": "草稿蜂群已落测次，只读归档",
+            })
     return {"count": len(hints), "items": hints[:80]}
 
 

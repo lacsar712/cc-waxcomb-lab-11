@@ -74,7 +74,11 @@ window.WX = {
       body: JSON.stringify(body || {})
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+    if (!r.ok) {
+      const err = new Error(data.error || ("HTTP " + r.status));
+      if (data.code) err.code = data.code;
+      throw err;
+    }
     return data;
   },
   renderTable(el, rows, prefer) {

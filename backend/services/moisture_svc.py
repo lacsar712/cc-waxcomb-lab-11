@@ -4,22 +4,80 @@ from __future__ import annotations
 
 from typing import Any
 
+import sqlite3
+
 from db import audit, connect, now_iso
+from services import hive_registry_read
+
+
+def _registered_set() -> set[str]:
+    """折射簿只认已建档集合：正式 / 休蜂；草稿剔出。"""
+    return hive_registry_read.registered_hive_nos()
+
+
+def _hive_status(hive_no: str | None) -> str | None:
+    if not hive_no:
+        return None
+    return hive_registry_read.latest_status(hive_no)
+
+
+def _block_for(hive_no: str | None) -> tuple[str | None, str | None]:
+    """返回 (拦阻码, 拦阻原因)；拦阻只认已建档集合，与写口共用同一份。"""
+    from services.policy import (
+        DRAFT_HIVE_NO_REFRACT,
+        MISSING_HIVE_NO_REFRACT,
+        BLOCK_REASONS,
+    )
+
+    if not hive_no:
+        return MISSING_HIVE_NO_REFRACT, BLOCK_REASONS[MISSING_HIVE_NO_REFRACT]
+    status = _hive_status(hive_no)
+    if status is None:
+        return MISSING_HIVE_NO_REFRACT, BLOCK_REASONS[MISSING_HIVE_NO_REFRACT]
+    if hive_no not in _registered_set():
+        if status == "草稿":
+            return DRAFT_HIVE_NO_REFRACT, BLOCK_REASONS[DRAFT_HIVE_NO_REFRACT]
+        return MISSING_HIVE_NO_REFRACT, BLOCK_REASONS[MISSING_HIVE_NO_REFRACT]
+    return None, None
+
+
+def _shift_hive_no(shift_no: str) -> str | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT hive_no FROM harvest_shift WHERE shift_no=? ORDER BY id DESC LIMIT 1", (shift_no,)
+        ).fetchone()
+    return str(row["hive_no"]) if row else None
+
+
+def hydrate(row: dict[str, Any]) -> dict[str, Any]:
+    """刷新折射行的蜂群归属、建档状态与拦阻码；明细页据此封死测次。"""
+    item = dict(row)
+    hive_no = item.get("hive_no") or _shift_hive_no(str(item.get("shift_no") or ""))
+    item["hive_no"] = hive_no
+    item["hive_status"] = _hive_status(hive_no)
+    item["hive_registered"] = bool(hive_no) and item["hive_status"] in ("正式", "休蜂")
+    code, reason = _block_for(hive_no)
+    item["block_code"] = code
+    item["block_reason"] = reason
+    item["detail_allowed"] = code is None
+    return item
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM moisture_refract ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    return [hydrate(dict(r)) for r in rows]
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         r = conn.execute("SELECT * FROM moisture_refract WHERE id=?", (item_id,)).fetchone()
-    return dict(r) if r else None
+    return hydrate(dict(r)) if r else None
 
 
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
+    from services.policy import DRAFT_HIVE_NO_REFRACT, SINGLE_TRACK, PolicyError
+
     data = dict(payload or {})
     data.setdefault("status", '未测')
     data.setdefault("note", '')
@@ -34,18 +92,38 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         raise ValueError("status不能为空")
     data["brix"] = float(data["brix"])
 
+    shift_no = str(data["shift_no"])
+    hive_no = str(data.get("hive_no") or "") or _shift_hive_no(shift_no)
+    if not hive_no:
+        from services.policy import MISSING_HIVE_NO_REFRACT, BLOCK_REASONS
+
+        raise PolicyError(MISSING_HIVE_NO_REFRACT, BLOCK_REASONS[MISSING_HIVE_NO_REFRACT])
+    if hive_no not in _registered_set():
+        raise PolicyError(DRAFT_HIVE_NO_REFRACT)
+
+    data["hive_no"] = hive_no
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
-    if 'actor' in ['refract_no', 'shift_no', 'brix', 'status', 'note', 'actor', 'created_at', 'updated_at']:
-        data["actor"] = actor or data.get("actor") or "system"
-    cols = ['refract_no', 'shift_no', 'brix', 'status', 'note', 'actor', 'created_at', 'updated_at']
+    data["actor"] = actor or data.get("actor") or "system"
+    cols = ['refract_no', 'shift_no', 'hive_no', 'brix', 'status', 'note', 'actor', 'created_at', 'updated_at']
     values = [data.get(c) for c in cols]
     ph = ", ".join("?" for _ in cols)
     with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO moisture_refract (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
+        # 同群单轨：先做存在检查给出拦阻码，再由唯一索引兜住并发抢写。
+        exists = conn.execute(
+            "SELECT id FROM moisture_refract WHERE hive_no=? LIMIT 1", (hive_no,)
+        ).fetchone()
+        if exists:
+            raise PolicyError(SINGLE_TRACK)
+        try:
+            cur = conn.execute(
+                "INSERT INTO moisture_refract (" + ", ".join(cols) + ") VALUES (" + ph + ")",
+                values,
+            )
+        except sqlite3.IntegrityError as e:
+            if "ux_moisture_refract_hive" in str(e) or "moisture_refract.hive_no" in str(e):
+                raise PolicyError(SINGLE_TRACK) from e
+            raise
         conn.commit()
         item_id = int(cur.lastrowid)
     audit("moisture_refract", item_id, "create", "水分折射写入", actor)
@@ -56,6 +134,8 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
 
 
 def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
+    from services.policy import PolicyError
+
     if not status:
         raise ValueError("状态不能为空")
     from services.policy import transition_note, validate_status
@@ -63,6 +143,9 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    if not old.get("detail_allowed"):
+        # 草稿/未建档行只读归档：拒因停在水分详情，不落测次。
+        raise PolicyError(str(old.get("block_code")), old.get("block_reason"))
     with connect() as conn:
         conn.execute(
             "UPDATE moisture_refract SET status=?, updated_at=? WHERE id=?",
@@ -87,10 +170,19 @@ def search_keyword(kw: str) -> list[dict[str, Any]]:
 def summarize() -> dict[str, Any]:
     rows = list_items(500)
     by: dict[str, int] = {}
+    blocked = 0
     for r in rows:
         st = str(r.get("status") or "未知")
         by[st] = by.get(st, 0) + 1
-    return {"title": "水分折射", "total": len(rows), "by_status": by}
+        if not r.get("detail_allowed"):
+            blocked += 1
+    return {
+        "title": "水分折射",
+        "total": len(rows),
+        "by_status": by,
+        "blocked_total": blocked,
+        "official_total": sum(1 for r in rows if r.get("hive_registered")),
+    }
 
 
 def page_bundle() -> dict[str, Any]:
@@ -123,7 +215,7 @@ def harvest_snapshot(shift_no: str) -> dict[str, Any]:
         "shift": dict(shift) if shift else None,
         "comb": dict(comb) if comb else None,
         "extract": dict(extract) if extract else None,
-        "moisture": dict(moisture) if moisture else None,
+        "moisture": hydrate(dict(moisture)) if moisture else None,
         "adulteration": dict(adul) if adul else None,
         "fill": dict(fill) if fill else None,
         "label": dict(label) if label else None,

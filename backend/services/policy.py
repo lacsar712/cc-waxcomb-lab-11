@@ -15,11 +15,11 @@ ALLOWED_STATUS = {
 }
 
 PAGE_HINTS = {
-    "hives": "草稿蜂群禁开采蜜班次、禁开水分折射。",
+    "hives": "草稿蜂群禁开采蜜班次、禁开水分折射；建档键捺进后禁回刷草稿。",
     "harvests": "采蜜中禁改目标波美度；休蜂蜂群禁开班次。",
     "combs": "休蜂期禁抽巢脾；未抽禁摇蜜落桶。",
     "extracts": "摇蜜间隔未满禁再摇；未抽禁落桶。",
-    "moistures": "未测禁掺假筛查；草稿蜂群禁折射。",
+    "moistures": "未测禁掺假筛查；草稿蜂群禁折射；同群折射单轨。",
     "adulterations": "未清或可疑禁灌装；退蜜禁封标签。",
     "fills": "未灌装禁打标签；三项未齐禁灌装。",
     "labels": "草稿不得冒充已封存；已封存禁回改草稿。",
@@ -28,6 +28,26 @@ PAGE_HINTS = {
 MIN_EXTRACT_GAP_HOURS = 72.0
 TARGET_BAUM_BAND = (38.0, 45.0)
 BRIX_BAND = (15.0, 22.0)
+
+# 折射席位拦阻码：水分写口一律回码，前端照码读拦阻原因。
+DRAFT_HIVE_NO_REFRACT = "DRAFT_HIVE_NO_REFRACT"
+MISSING_HIVE_NO_REFRACT = "MISSING_HIVE_NO_REFRACT"
+SINGLE_TRACK = "SINGLE_TRACK"
+REGISTERED_NO_ROLLBACK = "REGISTERED_NO_ROLLBACK"
+
+BLOCK_REASONS = {
+    DRAFT_HIVE_NO_REFRACT: "草稿蜂群禁开水分折射",
+    MISSING_HIVE_NO_REFRACT: "蜂群未建档禁开水分折射",
+    SINGLE_TRACK: "同群折射单轨，已有正式测次",
+}
+
+
+class PolicyError(ValueError):
+    """带拦阻码的工序拒绝；仍按 ValueError 走 400 回包。"""
+
+    def __init__(self, code: str, message: str | None = None):
+        self.code = code
+        super().__init__(message or BLOCK_REASONS.get(code, code))
 
 
 def validate_status(table: str, status: str) -> None:
@@ -78,8 +98,8 @@ def can_extract(comb_status: str | None, gap_hours: float, extract_status: str |
     return True, "可摇蜜落桶"
 
 
-def can_refract(hive_status: str | None, moisture_status: str | None) -> tuple[bool, str]:
-    if hive_status == "草稿":
+def can_refract(hive_status: str | None) -> tuple[bool, str]:
+    if hive_status in (None, "草稿"):
         return False, "草稿蜂群禁开水分折射"
     return True, "可开水分折射"
 

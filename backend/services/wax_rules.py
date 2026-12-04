@@ -30,6 +30,10 @@ def readiness_from_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
     fill = snap.get("fill") or {}
     label = snap.get("label") or {}
 
+    # 折射灯只认建档徽章：已建档集合 = 正式 / 休蜂且已捺建档键；草稿与缺册一律不得涂绿。
+    # 与 moisture_svc / hive_registry_read 的已建档集合同源。
+    registered = bool(hive.get("registered_at")) and _st(hive) in ("正式", "休蜂")
+
     checks: list[dict[str, Any]] = []
     harv_ok, harv_msg = can_open_harvest(_st(hive))
     checks.append({"code": "open_harvest", "title": "可否开班次", "ok": harv_ok, "detail": harv_msg})
@@ -41,7 +45,12 @@ def readiness_from_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
     ext_ok, ext_msg = can_extract(_st(comb), gap, _st(extract))
     checks.append({"code": "extract", "title": "可否摇蜜", "ok": ext_ok, "detail": ext_msg})
 
-    ref_ok, ref_msg = can_refract(_st(hive), _st(moisture))
+    ref_ok, ref_msg = can_refract(_st(hive))
+    if not hive:
+        ref_ok, ref_msg = False, "蜂群未建档禁开水分折射"
+    elif not registered:
+        ref_ok = False
+        ref_msg = "草稿蜂群禁开水分折射" if _st(hive) == "草稿" else "蜂群未建档禁开水分折射"
     checks.append({"code": "refract", "title": "可否折射", "ok": ref_ok, "detail": ref_msg})
 
     scr_ok, scr_msg = can_screen_adulteration(_st(moisture))

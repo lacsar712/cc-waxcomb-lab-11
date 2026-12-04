@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS users(
 CREATE TABLE IF NOT EXISTS hive_registry(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   hive_no TEXT NOT NULL, yard TEXT NOT NULL, frames REAL NOT NULL,
-  status TEXT NOT NULL, note TEXT, actor TEXT, created_at TEXT, updated_at TEXT
+  status TEXT NOT NULL, note TEXT, actor TEXT, created_at TEXT, updated_at TEXT,
+  registered_at TEXT
 );
 CREATE TABLE IF NOT EXISTS harvest_shift(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -37,7 +38,7 @@ CREATE TABLE IF NOT EXISTS extract_batch(
 );
 CREATE TABLE IF NOT EXISTS moisture_refract(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  refract_no TEXT NOT NULL, shift_no TEXT NOT NULL, brix REAL NOT NULL,
+  refract_no TEXT NOT NULL, shift_no TEXT NOT NULL, hive_no TEXT, brix REAL NOT NULL,
   status TEXT NOT NULL, note TEXT, actor TEXT, created_at TEXT, updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS adulteration_screen(
@@ -68,14 +69,36 @@ def now_iso() -> str:
 
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """老库补列：蜂群建档键、折射行所属蜂群；已建档蜂群回填建档键。"""
+    if "registered_at" not in _columns(conn, "hive_registry"):
+        conn.execute("ALTER TABLE hive_registry ADD COLUMN registered_at TEXT")
+    if "hive_no" not in _columns(conn, "moisture_refract"):
+        conn.execute("ALTER TABLE moisture_refract ADD COLUMN hive_no TEXT")
+    conn.execute(
+        "UPDATE hive_registry SET registered_at=COALESCE(registered_at, created_at) "
+        "WHERE status IN ('正式','休蜂')"
+    )
+    # 同群折射单轨：正式行按蜂群唯一；草稿行不落库，历史空蜂群行不进索引。
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_moisture_refract_hive "
+        "ON moisture_refract(hive_no) WHERE hive_no IS NOT NULL"
+    )
 
 
 def ensure_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
 
 
